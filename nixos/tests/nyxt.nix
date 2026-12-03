@@ -3,6 +3,27 @@
   lib,
   ...
 }:
+let
+  page = pkgs.writeText "nyxt-test.html" ''
+    <!doctype html>
+    <meta charset="utf-8">
+    <title>Nyxt startup</title>
+    <h1>Nyxt renderer test</h1>
+    <script>document.title = "Nyxt renderer ready";</script>
+  '';
+
+  checkRendererSandbox = pkgs.writeShellScript "check-nyxt-renderer-sandbox" ''
+    pids=$(pgrep -f '^${pkgs.nyxt}/lib/nyxt/cef/cl-cef-helper .*--type=renderer( |$)') || exit 1
+    for pid in $pids; do
+      awk '
+        $1 == "NSpid:" { nested_pid = NF > 2 }
+        $1 == "NoNewPrivs:" { no_new_privileges = $2 == 1 }
+        $1 == "Seccomp:" { seccomp_filter = $2 == 2 }
+        END { exit !(nested_pid && no_new_privileges && seccomp_filter) }
+      ' "/proc/$pid/status" || exit 1
+    done
+  '';
+in
 {
   name = "nyxt";
 
@@ -10,26 +31,30 @@
 
   nodes.machine = {
     imports = [
-      # sets up x11 with autologin
+      ./common/user-account.nix
       ./common/x11.nix
     ];
 
-    environment.systemPackages = with pkgs; [ nyxt ];
+    test-support.displayManager.auto.user = "alice";
+    environment.variables.XAUTHORITY = "/home/alice/.Xauthority";
 
-    # not enough memory for the allocation
-    virtualisation.memorySize = 2048;
+    virtualisation.memorySize = 4096;
   };
 
-  enableOCR = true;
+  testScript = ''
+    import shlex
 
-  testScript =
-    { nodes, ... }:
-    ''
-      start_all()
-      machine.wait_for_x()
+    start_all()
+    machine.wait_for_x()
 
-      with subtest("Wait until Nyxt has finished loading the Valgrind docs page"):
-        machine.execute("xterm -e 'nyxt file://${pkgs.valgrind.doc}/share/doc/valgrind/html/index.html' >&2 &");
-        machine.wait_for_window("nyxt")
-    '';
+    with subtest("Nyxt renders a local page"):
+        launch = "${lib.getExe pkgs.nyxt} --no-config --no-auto-config file://${page}"
+        machine.succeed("su - alice -c " + shlex.quote(launch + " >/tmp/nyxt.log 2>&1 & disown"))
+        machine.wait_for_window("Nyxt renderer ready")
+  ''
+  + lib.optionalString (pkgs.nyxt.renderer == "cef") ''
+
+    with subtest("CEF renderers run in the Chromium sandbox"):
+        machine.wait_until_succeeds("${checkRendererSandbox}")
+  '';
 }

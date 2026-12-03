@@ -2143,6 +2143,8 @@ with pkgs;
     withCloudUi = true;
   };
 
+  nyxt-gtk = nyxt.override { renderer = "gtk"; };
+
   nodejs = nodejs_24;
   nodejs-slim = nodejs-slim_24;
 
